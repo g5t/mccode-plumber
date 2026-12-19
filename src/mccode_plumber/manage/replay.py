@@ -276,6 +276,32 @@ def load_structure(path, instrument):
     return structure
 
 
+def efu_sources(efus) -> set[str]:
+    """The Kafka sources ``efus`` publish under, as their configs' `Topology` names them.
+
+    The beam monitor EFU (cbm) histograms each monitor under the `Source` its topology
+    entry gives; an EFU without such entries (a detector's) names none.
+    """
+    import json
+    sources = set()
+    for efu in efus or ():
+        topology = json.loads(Path(efu.config).read_text()).get('Topology', [])
+        sources |= {t['Source'] for t in topology if isinstance(t, dict) and 'Source' in t}
+    return sources
+
+
+def without_sources(monitor_sources: dict, skip: set[str]) -> dict:
+    """``monitor_sources`` without the monitors published under a source in ``skip``.
+
+    A topic left with none is dropped, not kept empty: an empty map means 'every
+    histogram', the opposite of what skipping them all asks for.
+    """
+    kept = {topic: {name: source for name, source in names.items() if source not in skip}
+            for topic, names in monitor_sources.items()}
+    return {topic: names for topic, names in kept.items()
+            if names or not monitor_sources[topic]}
+
+
 def point_directories(filename: Path, points: int) -> list[Path]:
     """Where restage left each point's McStas output: beside the collector file, by number."""
     return [Path(filename).parent.joinpath(str(n)) for n in range(points)]
@@ -284,10 +310,14 @@ def point_directories(filename: Path, points: int) -> list[Path]:
 def replay_into_services(instr, structure, broker: str, filename: Path, config,
                          settle: float, nexus_file=None, structure_out=None,
                          point_timeout: float | None = None, compact: bool = True,
-                         compress: bool = True) -> None:
+                         compress: bool = True, efu_sources: set[str] = frozenset()) -> None:
     """Replay ``filename`` inside a file-writer job, with the forwarder configured for it.
 
     A directory is a scan being simulated, followed point by point; see `follow_points`.
+
+    McStas's histogram of a monitor is not sent under any of ``efu_sources``: an EFU
+    fills those from the replayed readouts, binned as the structure says, and the
+    file-writer rejects a second histogram of another shape on the same source.
 
     The services must be running. What each point sets is what `mp-nexus-splitrun`'s
     pre-point hook would have set for it; see the module docstring.
@@ -304,9 +334,11 @@ def replay_into_services(instr, structure, broker: str, filename: Path, config,
     choppers = get_chopper_specs(structure)
     require_chopper_parameters(instr, [c for c, _ in choppers])
     monitor_sources, topics = monitor_sources_and_topics(structure, instr)
+    monitor_sources = without_sources(monitor_sources, set(efu_sources))
     register_topics(broker, topics)
-    send_monitors, _ = monitors_to_kafka_callback_for_topics(
-        broker=broker, sources=monitor_sources, delete_after_sending=False)
+    send_monitors = monitors_to_kafka_callback_for_topics(
+        broker=broker, sources=monitor_sources, delete_after_sending=False)[0] \
+        if monitor_sources else None
     simulated_logs = get_simulated_logs(structure, [c for c, _ in choppers])
     set_point, _ = parameter_pvs_callback_with_arguments(
         instr, [c for c, _ in choppers], RUN_PV, logs=simulated_logs, prefix=PREFIX)
@@ -379,7 +411,8 @@ def _replay(args) -> None:
                          Path(args.collector), replay_config(args), args.settle,
                          nexus_file=args.nexus_file, structure_out=args.structure_out,
                          point_timeout=args.point_timeout, compact=args.compact,
-                         compress=args.compress)
+                         compress=args.compress,
+                         efu_sources=efu_sources(getattr(args, 'efu', None)))
 
 
 def replay():
