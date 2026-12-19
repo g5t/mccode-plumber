@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -14,7 +13,7 @@ from .CommandStatus import CommandStatus
 from .JobStatus import JobState, JobStatus
 from .KafkaTopicUrl import KafkaTopicUrl
 from .WorkerStatus import WorkerStatus
-from .WriteJob import WriteJob
+from .WriteJob import WriteJob, writer_uuid
 
 
 class WorkerFinderBase:
@@ -59,7 +58,7 @@ class WorkerFinderBase:
         :param stop_time: The new stop time.
         :return: A CommandHandler instance for (more) easily checking the outcome of setting a new stop time.
         """
-        command_id = str(uuid.uuid1())
+        command_id = writer_uuid()
         message = serialise_stop(
             job_id=job_id,
             service_id=service_id,

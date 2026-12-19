@@ -6,6 +6,18 @@ from datetime import datetime, timedelta
 from streaming_data_types import serialise_pl72
 
 
+
+def writer_uuid() -> str:
+    """A random id the file-writer accepts for a job or a command.
+
+    kafka-to-nexus after 6.4.6 accepts only ids shaped like NICOS's: version 5,
+    variant 8, and only decimal digits in the first 13 characters; it rejects the
+    uuid1 ids this module used to make.
+    """
+    h = uuid.uuid4().hex
+    d = "".join(str(int(c, 16) % 10) for c in h[:12])
+    return f"{d[:8]}-{d[8:]}-5{h[13:16]}-8{h[17:20]}-{h[20:]}"
+
 class WriteJob:
     """
     Represents a file-writer write job (before it has been started).
@@ -31,9 +43,9 @@ class WriteJob:
                 uuid.UUID(job_id)
                 self.job_id = job_id
             except ValueError as e:
-                raise RuntimeError("Job ID should be a valid UUID (v1).") from e
+                raise RuntimeError("Job ID should be a valid UUID.") from e
         else:
-            self.job_id = str(uuid.uuid1())
+            self.job_id = writer_uuid()
         self.start = start_time
         self.stop = stop_time or self.start + timedelta(days=365.25 * 10)
         self._service_id = ""
@@ -47,7 +59,7 @@ class WriteJob:
         """
         Generate a new job id. Should be called if an attempt at starting this write job fails and another attempt is made.
         """
-        self.job_id = str(uuid.uuid1())
+        self.job_id = writer_uuid()
 
     @property
     def service_id(self) -> str:

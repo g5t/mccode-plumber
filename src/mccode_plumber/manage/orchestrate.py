@@ -334,9 +334,9 @@ def start_writer(start_time: datetime,
     is `None` if the job did not start; it has already been told to stop, in case the
     writer took it up after giving up on it.
     """
-    from uuid import uuid1
+    from mccode_plumber.file_writer_control.WriteJob import writer_uuid
     from mccode_plumber.writer import writer_start
-    job_id = str(uuid1())
+    job_id = writer_uuid()
     name = filename.name
     try:
         print(f"Starting {job_id} from {start_time} for file {name} under kafka-to-nexus' working directory")
