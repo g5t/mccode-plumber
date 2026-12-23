@@ -97,4 +97,4 @@ def main():
     filename = choose_collector_file(Path(args.dir), replay['collector'])
     replay_into_services(instr, structure, broker, filename, config, replay['settle'],
                          nexus_file=nexus_file, structure_out=structure_out, compact=compact,
-                         compress=compress)
+                         compress=compress, writer_lag=replay['writer_lag'])

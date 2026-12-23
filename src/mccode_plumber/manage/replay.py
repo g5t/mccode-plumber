@@ -48,10 +48,11 @@ class PointPublisher:
     Duck-typed rather than a subclass, so this module imports without mcstas_readout.
     """
 
-    def __init__(self, set_point, send_monitors=None, point_dirs=None):
+    def __init__(self, set_point, send_monitors=None, point_dirs=None, gate=None):
         self.set_point = set_point
         self.send_monitors = send_monitors
         self.point_dirs = list(point_dirs or ())
+        self.gate = gate
         self._values: dict[int, dict] = {}
 
     def publish(self, point: int, name: str, value: str, unit: str | None) -> None:
@@ -61,8 +62,11 @@ class PointPublisher:
         """All of a point's values are in: set them, then send its histograms.
 
         Before the point's pulse begins, so the values are in place before any event
-        measured against that pulse.
+        measured against that pulse. With a `WriterGate`, not before the file-writer has
+        caught up: the replay waits for this to return before it picks the point's pulse.
         """
+        if self.gate is not None:
+            self.gate.wait()
         self.set_point(pars=self._values.pop(point, {}))
         if self.send_monitors is not None and point < len(self.point_dirs):
             root = Path(self.point_dirs[point])
@@ -74,7 +78,24 @@ class PointPublisher:
 
 
 
-def replay_file(filename, config, publisher, settle: float = 0.0) -> bool:
+def settle_down(settle: float, gate=None) -> None:
+    """Keep the file open for the events still on their way when the last packet is sent.
+
+    With a `WriterGate`, until the file-writer has read everything the EFUs produced --
+    after the second an EFU may hold its last events -- rather than for ``settle`` s.
+    """
+    from time import sleep
+    if gate is not None:
+        print('Replay done -- waiting for the file-writer to read the last events')
+        sleep(2)
+        if gate.wait(0):
+            return
+    if settle > 0:
+        print(f'Replay done -- waiting {settle:g} s for the last events to reach the file')
+        sleep(settle)
+
+
+def replay_file(filename, config, publisher, settle: float = 0.0, gate=None) -> bool:
     """Replay ``filename``, cancelling cleanly on Ctrl-C, then wait ``settle`` seconds.
 
     The replay runs on a worker thread: the library holds the main thread for the whole
@@ -86,7 +107,6 @@ def replay_file(filename, config, publisher, settle: float = 0.0) -> bool:
     as the replay returns closes the file without them.
     """
     import threading
-    from time import sleep
     import mcstas_readout as ro
 
     outcome: dict = {}
@@ -109,9 +129,7 @@ def replay_file(filename, config, publisher, settle: float = 0.0) -> bool:
             raise
     if 'error' in outcome:
         raise outcome['error']
-    if settle > 0:
-        print(f'Replay done -- waiting {settle:g} s for the last events to reach the file')
-        sleep(settle)
+    settle_down(settle, gate)
     return outcome.get('completed', False)
 
 
@@ -192,21 +210,27 @@ def follow_points(directory, timeout: float | None = None, poll: float = 1.0,
 
 
 def replay_followed(directory, config, publisher_for, settle: float = 0.0,
-                    timeout: float | None = None) -> bool:
+                    timeout: float | None = None, gate=None) -> bool:
     """Replay each point of the scan in ``directory`` as it is done; see `follow_points`.
 
     ``publisher_for(point)`` gives the publisher for one point's file: each file holds
     a single point, which it calls point 0.
     """
-    from time import sleep
     for point, filename in follow_points(directory, timeout=timeout):
         print(f'Replaying point {point} from {filename}')
         if not replay_file(filename, config, publisher_for(point)):
             return False
-    if settle > 0:
-        print(f'Replay done -- waiting {settle:g} s for the last events to reach the file')
-        sleep(settle)
+    settle_down(settle, gate)
     return True
+
+
+#: Unread messages the replay lets the file-writer fall behind by: an EFU message is up
+#: to ~100 kB (ev44 messages go at full buffer size), and the writer reports what it has
+#: read every 10 s -- the budget has to outlast that, or the replay waits needlessly.
+WRITER_LAG = 8000
+#: What the event topics keep, whatever the broker's defaults: the budget several times
+RETENTION_BYTES = 4 * 2**30
+RETENTION_MS = 3600 * 1000
 
 
 def add_replay_arguments(parser) -> None:
@@ -239,13 +263,19 @@ def add_replay_arguments(parser) -> None:
            'fewer readouts (needs mcstas-readout-master with merge_ibm)')
     a('--settle', type=float, default=5.0, metavar='SECONDS',
       help='How long to keep the file open after the replay, for the events the EFUs '
-           'are still producing (default 5)')
+           'are still producing (default 5); only when the file-writer reports no '
+           'metrics, or --writer-lag is 0: otherwise until it has read them all')
+    a('--writer-lag', type=int, default=WRITER_LAG, metavar='MESSAGES',
+      help='Before each point, wait while the file-writer has more than MESSAGES '
+           'messages unread on the event topics, which keep at least '
+           f'{RETENTION_BYTES // 2**30} GiB for it (default {WRITER_LAG}, about '
+           f'{WRITER_LAG // 10} MB of BIFROST events; 0: never wait)')
 
 
 #: The replay options, by attribute name
 REPLAY_OPTIONS = ('counting_time', 'replay_seed', 'random_order', 'no_fold_tof',
                   'efu_senders', 'efu_address', 'efu_port', 'pulses_per_point', 'merge_ibm',
-                  'settle')
+                  'settle', 'writer_lag')
 
 
 def replay_config(args):
@@ -310,7 +340,8 @@ def point_directories(filename: Path, points: int) -> list[Path]:
 def replay_into_services(instr, structure, broker: str, filename: Path, config,
                          settle: float, nexus_file=None, structure_out=None,
                          point_timeout: float | None = None, compact: bool = True,
-                         compress: bool = True, efu_sources: set[str] = frozenset()) -> None:
+                         compress: bool = True, efu_sources: set[str] = frozenset(),
+                         writer_lag: int = WRITER_LAG) -> None:
     """Replay ``filename`` inside a file-writer job, with the forwarder configured for it.
 
     A directory is a scan being simulated, followed point by point; see `follow_points`.
@@ -321,6 +352,10 @@ def replay_into_services(instr, structure, broker: str, filename: Path, config,
 
     The services must be running. What each point sets is what `mp-nexus-splitrun`'s
     pre-point hook would have set for it; see the module docstring.
+
+    The services' metrics, if they report them (see `mccode_plumber.carbon`), hold each
+    point back while the file-writer has more than ``writer_lag`` messages unread, and
+    any error counter that went up is printed once the file is done.
     """
     import mcstas_readout as ro
     from mccode_plumber.splitrun import (
@@ -328,8 +363,13 @@ def replay_into_services(instr, structure, broker: str, filename: Path, config,
         require_chopper_parameters,
     )
     from mccode_plumber.manage.orchestrate import (
-        PREFIX, RUN_PV, WriterUnavailable, get_chopper_specs, get_pulse_stream,
-        get_simulated_logs, monitor_sources_and_topics, orchestrate, register_topics,
+        EVENT_MODULES, PREFIX, RUN_PV, WriterUnavailable, get_chopper_specs,
+        get_pulse_stream, get_simulated_logs, get_stream_modules,
+        monitor_sources_and_topics, orchestrate, register_topics, streams_of_module,
+        topics_of,
+    )
+    from mccode_plumber.carbon import (
+        WriterGate, error_summary, open_listener, set_retention,
     )
     choppers = get_chopper_specs(structure)
     require_chopper_parameters(instr, [c for c, _ in choppers])
@@ -342,18 +382,29 @@ def replay_into_services(instr, structure, broker: str, filename: Path, config,
     simulated_logs = get_simulated_logs(structure, [c for c, _ in choppers])
     set_point, _ = parameter_pvs_callback_with_arguments(
         instr, [c for c, _ in choppers], RUN_PV, logs=simulated_logs, prefix=PREFIX)
+    # What the EFUs produce, and the writer has to read before Kafka deletes it
+    data_topics = topics_of(streams_of_module(get_stream_modules(structure),
+                                              EVENT_MODULES + ('da00',)))
+    register_topics(broker, data_topics)
+    listener = open_listener()
+    errors_before = listener.errors() if listener else {}
+    gate = None
+    if listener and writer_lag > 0 and data_topics:
+        set_retention(broker, data_topics, RETENTION_BYTES, RETENTION_MS)
+        # made now, not in the run: the writer job starts after the end offsets are read
+        gate = WriterGate(listener, broker, data_topics, writer_lag)
     if is_scan_directory(filename):
         print(f'Following the scan in {filename}')
         run = lambda: replay_followed(  # noqa: E731
-            filename, config, settle=settle, timeout=point_timeout,
+            filename, config, settle=settle, timeout=point_timeout, gate=gate,
             publisher_for=lambda n: PointPublisher(set_point, send_monitors,
-                                                   [Path(filename) / str(n)]))
+                                                   [Path(filename) / str(n)], gate))
     else:
         points = ro.validate_collector_file(filename)
         print(f'Replaying {points} point(s) from {filename}')
         publisher = PointPublisher(set_point, send_monitors,
-                                   point_directories(filename, points))
-        run = lambda: replay_file(filename, config, publisher, settle)  # noqa: E731
+                                   point_directories(filename, points), gate)
+        run = lambda: replay_file(filename, config, publisher, settle, gate)  # noqa: E731
     try:
         orchestrate(instr, structure, broker, {}, nexus_file=nexus_file,
                     structure_out=structure_out, choppers=choppers,
@@ -363,6 +414,20 @@ def replay_into_services(instr, structure, broker: str, filename: Path, config,
     except (WriterUnavailable, PointTimeout) as error:
         print(error)
         raise SystemExit(1)
+    finally:
+        if listener is not None:
+            report_errors(error_summary(errors_before, listener.errors()))
+            listener.close()
+
+
+def report_errors(lines: list[str]) -> None:
+    if lines:
+        print('Service error counters that went up during the replay -- data may be '
+              'missing from the file:')
+        for line in lines:
+            print(f'  {line}')
+    else:
+        print('No service error counter went up during the replay')
 
 
 def make_replay_parser(prog: str = 'mp-replay', services: bool = False):
@@ -412,7 +477,8 @@ def _replay(args) -> None:
                          nexus_file=args.nexus_file, structure_out=args.structure_out,
                          point_timeout=args.point_timeout, compact=args.compact,
                          compress=args.compress,
-                         efu_sources=efu_sources(getattr(args, 'efu', None)))
+                         efu_sources=efu_sources(getattr(args, 'efu', None)),
+                         writer_lag=args.writer_lag)
 
 
 def replay():
