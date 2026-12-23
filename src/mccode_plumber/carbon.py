@@ -31,7 +31,9 @@ ERROR_COUNTERS = (
     # EFUs
     r'\.receive\.(dropped|fifo_seq_errors)$',
     r'\.parser\.essheader\.errors\.[a-z_]+$',
-    r'\.parser\.readout\.(errors\.[a-z_]+|error_[a-z_]+)$',
+    # but not no_data: a paced replay announces each pulse to every EFU with a packet
+    # that holds no readouts, which the cbm EFU counts there
+    r'\.parser\.readout\.(errors\.(?!no_data$)[a-z_]+|error_[a-z_]+)$',
     r'\.readouts\.errors\.[a-z_]+$',
     r'\.geometry\.(outside_tube|pos_low|pos_high|calib_group_errors)$',
     r'\.events\.timestamp\.(prev)?tof\.(negative|high)$',
