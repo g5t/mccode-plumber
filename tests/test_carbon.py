@@ -25,11 +25,14 @@ def test_listener_keeps_latest_and_finds_errors():
              'efu.bifrost.receive.dropped 2 2\n'
              'efu.bifrost.producer.bifrost_detector.error.queue_full 1 2\n'
              'efu.bifrost.receive.packets 900 2\n'
+             'efu.cbm.0.parser.readout.errors.no_data 546 2\n'
+             'efu.cbm.0.parser.readout.errors.timefrac 3 2\n'
              'kafka-to-nexus.host.bifrost_detector.partition_0.bad_offsets 4 2\n')
         wait_for(listener, 'bad_offsets')
         assert listener.matching(r'\.received$') == {RECEIVED: 7.0}
         assert set(listener.errors()) == {
             'efu.bifrost.receive.dropped',
+            'efu.cbm.0.parser.readout.errors.timefrac',
             'efu.bifrost.producer.bifrost_detector.error.queue_full',
             'kafka-to-nexus.host.bifrost_detector.partition_0.bad_offsets'}
 
