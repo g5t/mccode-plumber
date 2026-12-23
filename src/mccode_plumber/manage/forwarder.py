@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from .manager import Manager
 from .ensure import ensure_executable
+from mccode_plumber.carbon import CARBON_ADDRESS
 
 
 @dataclass
@@ -69,6 +70,8 @@ class Forwarder(Manager):
             '--config-topic', self._config,
             '--status-topic', self._status,
             '--output-broker', self._broker,
+            # its error counters, for a replay's summary; see mccode_plumber.carbon
+            '--grafana-carbon-address', CARBON_ADDRESS,
         ]
         if not self.retrieve:
             args.append('--skip-retrieval')

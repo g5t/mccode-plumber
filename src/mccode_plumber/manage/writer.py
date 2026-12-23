@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from .manager import Manager
 from .ensure import ensure_writable_directory, ensure_executable
+from mccode_plumber.carbon import CARBON_ADDRESS
 
 
 @dataclass
@@ -50,6 +51,8 @@ class KafkaToNexus(Manager):
             '--kafka-error-timeout', '10s',
             '--kafka-metadata-max-timeout', '10s',
             '--time-before-start', '10s',
+            # for a replay to see how far the writer has read; see mccode_plumber.carbon
+            '--grafana-carbon-address', CARBON_ADDRESS,
         ]
         if (v := writer_verbosity(self.verbosity)) is not None:
             args.extend(['--verbosity', v])
